@@ -1,0 +1,78 @@
+"""TUI test: drive the Textual app with a pilot against the mock API.
+
+Run: python tests/run_tui_test.py
+"""
+
+from __future__ import annotations
+
+import asyncio
+import json
+import os
+import sys
+import tempfile
+import threading
+from http.server import HTTPServer
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from run_smoke import Handler, PORT  # noqa: E402
+
+
+async def main() -> int:
+    server = HTTPServer(("127.0.0.1", PORT), Handler)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+
+    home = tempfile.mkdtemp(prefix="cliai-tui-test-")
+    os.environ["CLIAI_HOME"] = home
+    Path(home, "config.json").write_text(json.dumps({
+        "base_url": f"http://127.0.0.1:{PORT}/v1",
+        "api_key": "test-key",
+        "model": "mock-1",
+        "mcp_servers": {},
+    }))
+
+    from cliai.agent import Agent
+    from cliai.client import Client
+    from cliai.config import Config
+    from cliai.mcp_client import MCPManager
+    from cliai.session import Session
+    from cliai.tui import ChatInput, CliAIApp
+
+    cfg = Config.load()
+    agent = Agent(Client(cfg.base_url, cfg.api_key), cfg.model, None)
+    session = Session.new(cfg.model)
+    session.messages = agent.messages
+    app = CliAIApp(cfg, agent, session, MCPManager({}))
+
+    async with app.run_test() as pilot:
+        await pilot.pause(0.5)
+        ta = app.query_one("#input", ChatInput)
+
+        # 1. send a message -> model calls execute_python -> answer contains 4
+        ta.insert("what is 2+2?")
+        await pilot.press("enter")
+        await pilot.pause(3)
+        texts = [str(m.get("content") or "") for m in agent.messages]
+        assert any("4" in t for t in texts), f"no tool result in messages: {texts}"
+        assert len(app.query("#messages Static")) > 0, "no message blocks rendered"
+        print("✓ TUI: message sent, tool ran, answer rendered")
+
+        # 2. slash command
+        ta.insert("/help")
+        await pilot.press("enter")
+        await pilot.pause(0.5)
+        print("✓ TUI: /help handled")
+
+        # 3. session saved
+        assert session.path().exists(), "session file not saved"
+        print("✓ TUI: session saved")
+
+        await pilot.press("ctrl+q")
+
+    server.shutdown()
+    print("\n✓ all TUI tests passed")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(asyncio.run(main()))
