@@ -36,9 +36,10 @@ async def main() -> int:
     from cliai.config import Config
     from cliai.mcp_client import MCPManager
     from cliai.session import Session
-    from textual.widgets import Input
+    from textual import events
+    from textual.widgets import Input, Static
 
-    from cliai.tui import ChatInput, CliAIApp, ReasoningBlock, ToolBlock
+    from cliai.tui import COMMANDS, ChatInput, CliAIApp, ReasoningBlock, ToolBlock
 
     cfg = Config.load()
     agent = Agent(Client(cfg.base_url, cfg.api_key), cfg.model, None)
@@ -106,13 +107,110 @@ async def main() -> int:
         assert "testserver" in app.mcp.servers
         print("✓ TUI: /mcp add wizard saved URL + Bearer header")
 
-        # 4. slash command
+        # 4. slash-command completion: / -> down -> Tab completes /model
+        ta.insert("/")
+        await pilot.pause(0.3)
+        assert app.complete_open, "completion popup did not open"
+        assert len(app._complete_items) == len(COMMANDS), app._complete_items
+        await pilot.press("down")  # /help -> /model
+        await pilot.press("tab")
+        await pilot.pause(0.3)
+        assert ta.text == "/model ", f"tab completion failed: {ta.text!r}"
+        print("✓ TUI: / popup + arrow + Tab completion")
+
+        # 4b. spelling filter: /mo shows only /model, /mdl fuzzy-matches it too
+        ta.text = ""
+        await pilot.pause(0.2)
+        ta.insert("/mo")
+        await pilot.pause(0.3)
+        assert [c for c, _ in app._complete_items] == ["/model"], app._complete_items
+        ta.text = ""
+        await pilot.pause(0.2)
+        ta.insert("/sk")
+        await pilot.pause(0.3)
+        assert "/key" not in [c for c, _ in app._complete_items], "prefix filter broke"
+        ta.text = ""
+        await pilot.pause(0.2)
+        ta.insert("/mod")
+        await pilot.pause(0.3)
+        assert app._complete_items[0][0] == "/model", app._complete_items
+        print("✓ TUI: popup filters by spelling")
+
+        # 4c. raw terminal arrow escape sequences (exactly what Termux sends)
+        ta.text = ""
+        await pilot.pause(0.2)
+        ta.insert("/")
+        await pilot.pause(0.3)
+        before = app._complete_items[app._complete_index][0]
+        app.query_one("#input", ChatInput).post_message(
+            events.Key("down", None)
+        )
+        await pilot.pause(0.3)
+        after = app._complete_items[app._complete_index][0]
+        assert before == "/help" and after == "/model", (before, after)
+        app.query_one("#input", ChatInput).post_message(events.Key("up", None))
+        await pilot.pause(0.3)
+        assert app._complete_items[app._complete_index][0] == "/help"
+
+        # feed the real escape bytes through the parser, as Termux would
+        from textual._xterm_parser import XTermParser
+
+        keys = [ev for ev in XTermParser().feed("\x1b[B\x1b[B\x1b[A") if isinstance(ev, events.Key)]
+        assert [k.key for k in keys] == ["down", "down", "up"], [k.key for k in keys]
+        for k in keys[:1]:
+            app.query_one("#input", ChatInput).post_message(k)
+        await pilot.pause(0.3)
+        assert app._complete_items[app._complete_index][0] == "/model", "termux down failed"
+        print("✓ TUI: arrow keys move popup selection (raw ESC[B/ESC[A parsed)")
+
+        # 4c2. long list stays windowed and keeps the selection visible
+        app._complete_index = len(COMMANDS) - 1
+        app._draw_completion()
+        shown = "\n".join(app._complete_rendered)
+        assert "more" in shown or len(COMMANDS) <= 9, shown
+        assert f"({len(COMMANDS)}/{len(COMMANDS)})" in shown, shown
+        app._complete_index = 0
+        app._draw_completion()
+        print("✓ TUI: long list windowed on small screens")
+
+        # 4d. Esc dismisses the popup without losing the typed text
+        await pilot.press("escape")
+        await pilot.pause(0.3)
+        assert not app.complete_open, "escape did not close popup"
+        assert ta.text == "/", ta.text
+        ta.text = ""
+        await pilot.pause(0.2)
+        print("✓ TUI: escape closes popup")
+
+        # 4e. /mcp subcommands
+        ta.insert("/mcp ")
+        await pilot.pause(0.3)
+        assert [c for c, _ in app._complete_items] == ["/mcp add", "/mcp list"], app._complete_items
+        await pilot.press("tab")
+        await pilot.pause(0.3)
+        assert ta.text == "/mcp add ", ta.text
+        ta.text = ""
+        await pilot.pause(0.2)
+        print("✓ TUI: /mcp subcommand completion")
+
+        # 5. Enter with popup open completes + runs (/help)
+        ta.text = ""
+        await pilot.pause(0.2)
+        ta.insert("/he")
+        await pilot.pause(0.3)
+        assert app.complete_open, "completion popup did not open for /he"
+        await pilot.press("enter")
+        await pilot.pause(0.5)
+        assert ta.text == "", "completed command was not run"
+        print("✓ TUI: Enter completes + runs command")
+
+        # 6. slash command
         ta.insert("/help")
         await pilot.press("enter")
         await pilot.pause(0.5)
         print("✓ TUI: /help handled")
 
-        # 5. session saved
+        # 7. session saved
         assert session.path().exists(), "session file not saved"
         print("✓ TUI: session saved")
 

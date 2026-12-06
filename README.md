@@ -75,6 +75,23 @@ While the model works you can watch it:
 - `Enter` send · `Shift+Enter` newline · `Ctrl+C` stop · `Ctrl+Q` quit
 - All slash commands work the same as in `--plain` mode.
 
+### Slash-command autocomplete
+
+Type `/` and a list of commands appears above the input box. Keep typing and
+it narrows to what matches — by prefix (`/mo` → `/model`) or loosely by
+spelling (`/mdl` → `/model`). Works with a real keyboard and on Termux:
+
+| Key | Action |
+| --- | --- |
+| `↑` / `↓` (or `Ctrl+P` / `Ctrl+N`) | move the highlight |
+| `Tab` | insert the highlighted command |
+| `Enter` | insert it and run it |
+| `Esc` | close the list (your text stays) |
+
+`/mcp ` also offers `/mcp add` and `/mcp list`. The list is capped to 8 rows
+with a `(3/12)` counter so it fits on a phone screen, and the selected row is
+highlighted in green.
+
 Why a TUI and not a website? MCP servers are local processes and Python
 execution runs on your machine — a web page (e.g. on GitHub Pages, which is
 static hosting with no backend) can't do either, and it would put your API

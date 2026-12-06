@@ -38,18 +38,129 @@ commands
   /exit        quit
 
 tips
+  / + type     autocomplete commands (↑↓ or Ctrl+N/P pick · Tab insert · Enter run)
   !<command>   run a shell command directly
   Enter        send · Shift+Enter newline · Ctrl+C stop · Ctrl+Q quit
 """
 
 
-class ChatInput(TextArea):
-    """Multiline input where Enter sends (Shift+Enter = newline)."""
+COMMANDS = [
+    ("/help", "show commands"),
+    ("/model", "pick a model"),
+    ("/new", "new session"),
+    ("/continue", "resume last session"),
+    ("/sessions", "list sessions"),
+    ("/mcp", "MCP menu / add server"),
+    ("/mcp add", "add an MCP server"),
+    ("/mcp list", "show MCP servers"),
+    ("/tools", "list tools"),
+    ("/key", "change API key"),
+    ("/clear", "clear screen"),
+    ("/exit", "quit"),
+]
 
-    BINDINGS = [Binding("enter", "submit", "Send", priority=True)]
+
+def _score(query: str, command: str) -> int | None:
+    """Rank a command against what the user typed.
+
+    Prefix matches win, then "spelling" matches (letters appear in order),
+    then plain substring matches. Returns None when it should be hidden.
+    """
+    q = query.lower()
+    cmd = command.lower()
+    if not q.startswith("/"):
+        return None
+    if q == "/":
+        return 0
+    if cmd.startswith(q):
+        return 100
+    body = q[1:]
+    name = cmd[1:]
+    # subsequence match: "/mdl" -> "/model"
+    pos = 0
+    for ch in name:
+        if pos < len(body) and ch == body[pos]:
+            pos += 1
+    if body and pos == len(body):
+        return 50
+    if body in name:
+        return 25
+    return None
+
+
+def match_commands(query: str) -> list[tuple[str, str]]:
+    """Commands matching `query`, best first (used by the popup)."""
+    ranked: list[tuple[int, int, str, str]] = []
+    for order, (cmd, desc) in enumerate(COMMANDS):
+        score = _score(query, cmd)
+        if score is not None:
+            ranked.append((-score, order, cmd, desc))
+    ranked.sort()
+    return [(cmd, desc) for _, _, cmd, desc in ranked]
+
+
+class CommandPopup(Static):
+    """The `/` command suggestion list.
+
+    A Static with `can_focus = False`-style remount each time it is drawn, so
+    the selected row is visibly highlighted by markup rather than CSS state.
+    """
+
+    def show(self) -> None:
+        self.styles.display = "block"
+
+    def hide(self) -> None:
+        self.styles.display = "none"
+
+
+class ChatInput(TextArea):
+    """Multiline input where Enter sends (Shift+Enter = newline).
+
+    When the slash-command popup is open: ↑/↓ move (or Ctrl+N/Ctrl+P, which
+    Termux keyboards always have), Tab completes, Enter completes + runs,
+    Esc dismisses. When closed, these keys fall back to TextArea's normal
+    behavior.
+    """
+
+    BINDINGS = [
+        Binding("enter", "submit", "Send", priority=True),
+        Binding("down", "complete_down", "", priority=True),
+        Binding("up", "complete_up", "", priority=True),
+        Binding("ctrl+n", "complete_down", "", priority=True),
+        Binding("ctrl+p", "complete_up", "", priority=True),
+        Binding("tab", "complete_tab", "", priority=True),
+        Binding("escape", "complete_escape", "", priority=True),
+    ]
 
     def action_submit(self) -> None:
-        self.app.submit_input()
+        if self.app.complete_open:
+            self.app.complete_accept(run=True)
+        else:
+            self.app.submit_input()
+
+    def action_complete_down(self) -> None:
+        if self.app.complete_open:
+            self.app.complete_move(1)
+        else:
+            self.action_cursor_down()
+
+    def action_complete_up(self) -> None:
+        if self.app.complete_open:
+            self.app.complete_move(-1)
+        else:
+            self.action_cursor_up()
+
+    def action_complete_tab(self) -> None:
+        if self.app.complete_open:
+            self.app.complete_accept()
+        else:
+            self.insert("\t" if self.indent_type == "tabs" else "    ")
+
+    def action_complete_escape(self) -> None:
+        if self.app.complete_open:
+            self.app.complete_close()
+        else:
+            self.screen.focus_next()
 
 
 SPINNER = "⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏"
@@ -441,6 +552,7 @@ class CliAIApp(App):
     #logo { width: auto; color: #7ee787; text-style: bold; }
     #headinfo { width: 1fr; text-align: right; color: #8b949e; }
     #messages { height: 1fr; padding: 1 2; }
+    #complete { display: none; height: auto; max-height: 12; margin: 0 2; padding: 0 1; background: #161b22; border: solid #2d333b; }
     #input { height: 5; border: solid #2d333b; margin: 0 2; padding: 0 1; background: #111111; }
     #statusbar { height: 1; padding: 0 2; color: #8b949e; }
     .user { color: #ffffff; text-style: bold; margin: 1 0 0 0; }
@@ -465,12 +577,16 @@ class CliAIApp(App):
         self._tool_block: ToolBlock | None = None
         self._spinners: list[ToolBlock] = []
         self._frame = 0
+        self._complete_items: list[tuple[str, str]] = []  # (completion, description)
+        self._complete_index = 0
+        self._complete_rendered: list[str] = []
 
     # ---------- layout ----------
 
     def compose(self) -> ComposeResult:
         yield Horizontal(Static("CliAI", id="logo"), Static("", id="headinfo"), id="header")
         yield VerticalScroll(id="messages")
+        yield Static("", id="complete")
         yield ChatInput(id="input", soft_wrap=True)
         yield Static("", id="statusbar")
 
@@ -505,7 +621,7 @@ class CliAIApp(App):
         mcp = ", ".join(self.mcp.connected) if self.mcp.connected else "none"
         return (
             f"{self.agent.model} · session {self.session.id} · mcp: {mcp} · "
-            "Enter send · Shift+Enter newline · Ctrl+C stop · Ctrl+Q quit"
+            "Enter send · Tab complete · Shift+Enter newline · Ctrl+C stop · Ctrl+Q quit"
         )
 
     def _refresh_chrome(self) -> None:
@@ -549,6 +665,97 @@ class CliAIApp(App):
                 w = Static(str(m.get("content", ""))[:2000])
                 w.add_class("tool")
                 await self._messages().mount(w)
+
+    # ---------- slash-command completion ----------
+
+    @property
+    def complete_open(self) -> bool:
+        return bool(self._complete_items)
+
+    def on_text_area_changed(self, event: TextArea.Changed) -> None:
+        if event.control.id == "input":
+            self._update_completion(event.control.text)
+
+    def _update_completion(self, text: str) -> None:
+        items: list[tuple[str, str]] = []
+        if text.startswith("/") and not self._busy and "\n" not in text:
+            # Only suggest while typing the command word itself, not its args.
+            # "/mcp " still suggests "/mcp add" and "/mcp list".
+            if " " not in text.rstrip():
+                items = match_commands(text)
+            elif text.startswith("/mcp "):
+                items = match_commands(text)
+            else:
+                items = []
+        self._complete_items = items
+        self._complete_index = 0
+        if items:
+            self._draw_completion()
+        else:
+            self.complete_close()
+
+    def _draw_completion(self) -> None:
+        # Phone screens are short: show a window around the selection so the
+        # list never gets clipped, with a hint line for Termux users.
+        total = len(self._complete_items)
+        # 8 rows on a normal terminal, fewer on a short phone screen so the
+        # input box always stays visible.
+        limit = max(3, min(8, self.size.height - 11))
+        if total <= limit:
+            start, end = 0, total
+        else:
+            start = max(0, min(self._complete_index - limit // 2, total - limit))
+            end = start + limit
+        lines = []
+        if start:
+            lines.append(f"   [dim]↑ {start} more[/]")
+        for i in range(start, end):
+            cmd, desc = self._complete_items[i]
+            if i == self._complete_index:
+                lines.append(f"[bold #0c0c0c on #7ee787] › {cmd} [/] [#7ee787]{desc}[/]")
+            else:
+                lines.append(f"   [bold #e8e8e8]{cmd}[/]  [#8b949e]{desc}[/]")
+        if end < total:
+            lines.append(f"   [dim]↓ {total - end} more[/]")
+        lines.append(
+            f"[dim]↑↓/Ctrl+N·P move · Tab complete · Enter run · Esc close"
+            f"  ({self._complete_index + 1}/{total})[/]"
+        )
+        popup = self.query_one("#complete", Static)
+        popup.update("\n".join(lines))
+        popup.styles.display = "block"
+        self._complete_rendered = lines
+
+    def complete_move(self, delta: int) -> None:
+        if not self._complete_items:
+            return
+        self._complete_index = (self._complete_index + delta) % len(self._complete_items)
+        self._draw_completion()
+
+    def complete_accept(self, run: bool = False) -> None:
+        if not self._complete_items:
+            return
+        cmd = self._complete_items[self._complete_index][0]
+        ta = self.query_one("#input", ChatInput)
+        typed = ta.text.strip()
+        if run and typed in {c for c, _ in COMMANDS} and (
+            cmd == typed or cmd.startswith(typed + " ")
+        ):
+            # They already typed a complete command, e.g. "/mcp" + Enter.
+            self.complete_close()
+            self.submit_input()
+            return
+        self.complete_close()
+        ta.text = cmd + " "
+        ta.move_cursor((0, len(cmd) + 1))
+        ta.focus()
+        if run:
+            self.submit_input()
+
+    def complete_close(self) -> None:
+        self._complete_items = []
+        self._complete_index = 0
+        self.query_one("#complete", Static).styles.display = "none"
 
     # ---------- input ----------
 
