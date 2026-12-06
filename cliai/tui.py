@@ -15,7 +15,8 @@ from textual import work
 from textual.app import App, ComposeResult
 from textual.binding import Binding
 from textual.containers import Horizontal, Vertical, VerticalScroll
-from textual.widgets import Markdown, Static, TextArea
+from textual.screen import ModalScreen
+from textual.widgets import Input, Markdown, Static, TextArea
 
 from .agent import Agent
 from .client import Client
@@ -26,11 +27,11 @@ from .session import Session
 HELP_TEXT = """\
 commands
   /help        show this
-  /model       list models        /model <name>  switch
+  /model       pick a model (menu)  /model <name>  switch directly
   /new         start a new session
   /continue    resume the last session
   /sessions    list saved sessions
-  /mcp         show MCP servers and tools
+  /mcp         MCP menu             /mcp add  add a server (URL + auth)
   /tools       list tools the model can call
   /key         change the API key
   /clear       clear the screen
@@ -148,6 +149,288 @@ class AssistantBlock(Vertical):
             self._body.remove()
         except Exception:  # noqa: BLE001
             pass  # keep the plain-text version
+
+
+class MenuScreen(ModalScreen[str | None]):
+    """Simple arrow-key menu. Dismisses with the chosen option (or None)."""
+
+    CSS = """
+    MenuScreen { align: center middle; background: rgba(0,0,0,0.6); }
+    #menu-box { width: 60; height: auto; border: solid #2d333b; background: #111111; padding: 1 2; }
+    #menu-title { color: #7ee787; text-style: bold; margin-bottom: 1; }
+    #menu-hint { color: #8b949e; margin-top: 1; }
+    """
+
+    def __init__(self, title: str, options: list[str]):
+        super().__init__()
+        self._title = title
+        self._options = options
+        self._cursor = 0
+
+    def compose(self) -> ComposeResult:
+        yield Vertical(
+            Static(self._title, id="menu-title"),
+            Static("", id="menu-list"),
+            Static("↑↓ move · Enter select · Esc cancel", id="menu-hint"),
+            id="menu-box",
+        )
+
+    def on_mount(self) -> None:
+        self.focus()
+        self._draw()
+
+    def _draw(self) -> None:
+        lines = [
+            f"{'→' if i == self._cursor else ' '} {opt}"
+            for i, opt in enumerate(self._options)
+        ]
+        self.query_one("#menu-list", Static).update("\n".join(lines))
+
+    def on_key(self, event) -> None:
+        if event.key == "escape":
+            self.dismiss(None)
+        elif event.key == "enter":
+            self.dismiss(self._options[self._cursor])
+        elif event.key == "up":
+            self._cursor = max(0, self._cursor - 1)
+            self._draw()
+        elif event.key == "down":
+            self._cursor = min(len(self._options) - 1, self._cursor + 1)
+            self._draw()
+        else:
+            return
+        event.prevent_default()
+        event.stop()
+
+
+class ModelPicker(ModalScreen[str | None]):
+    """OpenCode-style model picker: type to filter, arrows to move, Enter to pick."""
+
+    CSS = """
+    ModelPicker { align: center middle; background: rgba(0,0,0,0.6); }
+    #picker-box { width: 70; height: auto; border: solid #2d333b; background: #111111; padding: 1 2; }
+    #picker-title { color: #7ee787; text-style: bold; margin-bottom: 1; }
+    #picker-hint { color: #8b949e; margin-top: 1; }
+    """
+
+    def __init__(self, models: list[str], current: str):
+        super().__init__()
+        self._models = models
+        self._current = current
+        self._filter = ""
+        self._cursor = 0
+
+    @property
+    def _filtered(self) -> list[str]:
+        f = self._filter.lower()
+        return [m for m in self._models if f in m.lower()] if f else list(self._models)
+
+    def compose(self) -> ComposeResult:
+        yield Vertical(
+            Static("Select model", id="picker-title"),
+            Static("", id="picker-list"),
+            Static("type to filter · ↑↓ move · Enter select · Esc cancel", id="picker-hint"),
+            id="picker-box",
+        )
+
+    def on_mount(self) -> None:
+        self.focus()
+        filtered = self._filtered
+        if self._current in filtered:
+            self._cursor = filtered.index(self._current)
+        self._draw()
+
+    def _draw(self) -> None:
+        filtered = self._filtered
+        lines = []
+        for i, m in enumerate(filtered):
+            mark = "→" if i == self._cursor else " "
+            cur = " (current)" if m == self._current else ""
+            lines.append(f"{mark} {m}{cur}")
+        self.query_one("#picker-list", Static).update("\n".join(lines) or "(no matches)")
+
+    def on_key(self, event) -> None:
+        key = event.key
+        if key == "escape":
+            self.dismiss(None)
+        elif key == "enter":
+            filtered = self._filtered
+            self.dismiss(filtered[self._cursor] if filtered else None)
+        elif key == "up":
+            self._cursor = max(0, self._cursor - 1)
+            self._draw()
+        elif key == "down":
+            self._cursor = min(len(self._filtered) - 1, self._cursor + 1)
+            self._draw()
+        elif key == "backspace":
+            self._filter = self._filter[:-1]
+            self._cursor = 0
+            self._draw()
+        elif len(key) == 1 and key.isprintable():
+            self._filter += key
+            self._cursor = 0
+            self._draw()
+        else:
+            return
+        event.prevent_default()
+        event.stop()
+
+
+class McpAddScreen(ModalScreen[dict | None]):
+    """Step-by-step wizard: name → URL → transport → auth → header → token.
+
+    Dismisses with {"name": ..., "config": {...}} or None on cancel.
+    """
+
+    CSS = """
+    McpAddScreen { align: center middle; background: rgba(0,0,0,0.6); }
+    #mcp-box { width: 70; height: auto; border: solid #2d333b; background: #111111; padding: 1 2; }
+    #mcp-title { color: #7ee787; text-style: bold; margin-bottom: 1; }
+    #mcp-hint { color: #8b949e; margin-top: 1; }
+    #mcp-input { margin-top: 1; }
+    """
+
+    STEPS = ["name", "url", "transport", "auth", "header", "token"]
+
+    def __init__(self):
+        super().__init__()
+        self._step = 0
+        self._data: dict = {}
+        self._cursor = 0
+
+    def compose(self) -> ComposeResult:
+        yield Vertical(
+            Static("Add MCP server", id="mcp-title"),
+            Static("", id="mcp-body"),
+            Input(id="mcp-input"),
+            Static("", id="mcp-hint"),
+            id="mcp-box",
+        )
+
+    def on_mount(self) -> None:
+        self._show_step()
+
+    @property
+    def _step_name(self) -> str:
+        return self.STEPS[self._step]
+
+    def _show_step(self) -> None:
+        step = self._step_name
+        body = self.query_one("#mcp-body", Static)
+        hint = self.query_one("#mcp-hint", Static)
+        inp = self.query_one("#mcp-input", Input)
+        self._cursor = 0
+        if step == "name":
+            body.update("Server name:")
+            hint.update("Enter name · Esc cancel")
+            inp.styles.display = "block"
+            inp.placeholder = "e.g. myserver (blank = use hostname)"
+            inp.value = ""
+            inp.focus()
+        elif step == "url":
+            body.update("MCP server URL (link):")
+            hint.update("Enter URL · Esc cancel")
+            inp.styles.display = "block"
+            inp.placeholder = "http://localhost:8000/mcp"
+            inp.value = ""
+            inp.focus()
+        elif step == "transport":
+            body.update("Transport:\n→ streamable HTTP\n  SSE")
+            hint.update("↑↓ move · Enter select · Esc cancel")
+            inp.styles.display = "none"
+            self.focus()
+        elif step == "auth":
+            body.update("Does it need sign-in (auth header)?\n→ No auth\n  Yes — header + token")
+            hint.update("↑↓ move · Enter select · Esc cancel")
+            inp.styles.display = "none"
+            self.focus()
+        elif step == "header":
+            body.update("Header name:")
+            hint.update("Enter header name · Esc cancel")
+            inp.styles.display = "block"
+            inp.placeholder = "Authorization"
+            inp.value = "Authorization"
+            inp.focus()
+        elif step == "token":
+            body.update("Bearer token:")
+            hint.update("Enter token (stored as 'Bearer <token>') · Esc cancel")
+            inp.styles.display = "block"
+            inp.placeholder = "your token"
+            inp.value = ""
+            inp.focus()
+
+    def _next(self) -> None:
+        self._step += 1
+        if self._step >= len(self.STEPS):
+            self._finish()
+        else:
+            self._show_step()
+
+    def _finish(self) -> None:
+        from urllib.parse import urlparse
+
+        name = self._data.get("name") or urlparse(self._data["url"]).hostname or "mcp"
+        cfg: dict = {"url": self._data["url"]}
+        if self._data.get("transport") == "SSE":
+            cfg["transport"] = "sse"
+        if self._data.get("auth"):
+            token = self._data.get("token", "")
+            if token.lower().startswith("bearer "):
+                token = token[7:]
+            cfg["headers"] = {self._data.get("header") or "Authorization": f"Bearer {token}"}
+        self.dismiss({"name": name, "config": cfg})
+
+    def on_input_submitted(self, event: Input.Submitted) -> None:
+        step = self._step_name
+        value = event.value.strip()
+        if step == "name":
+            self._data["name"] = value
+        elif step == "url":
+            if not value.startswith(("http://", "https://")):
+                self.query_one("#mcp-hint", Static).update("URL must start with http:// or https://")
+                return
+            self._data["url"] = value
+        elif step == "header":
+            self._data["header"] = value or "Authorization"
+        elif step == "token":
+            self._data["token"] = value
+        self._next()
+
+    def on_key(self, event) -> None:
+        if event.key == "escape":
+            self.dismiss(None)
+            return
+        step = self._step_name
+        if step in ("transport", "auth"):
+            options = 2
+            if event.key == "up":
+                self._cursor = max(0, self._cursor - 1)
+            elif event.key == "down":
+                self._cursor = min(options - 1, self._cursor + 1)
+            elif event.key == "enter":
+                if step == "transport":
+                    self._data["transport"] = "SSE" if self._cursor == 1 else "streamable HTTP"
+                else:
+                    self._data["auth"] = self._cursor == 1
+                    if not self._data["auth"]:
+                        self._step = len(self.STEPS)  # skip header/token
+                        self._finish()
+                        event.prevent_default()
+                        event.stop()
+                        return
+                self._next()
+            else:
+                return
+            # redraw choice highlight
+            if step == "transport":
+                lines = ["streamable HTTP", "SSE"]
+            else:
+                lines = ["No auth", "Yes — header + token"]
+            self.query_one("#mcp-body", Static).update(
+                "\n".join(f"{'→' if i == self._cursor else ' '} {line}" for i, line in enumerate(lines))
+            )
+            event.prevent_default()
+            event.stop()
 
 
 class CliAIApp(App):
@@ -373,7 +656,7 @@ class CliAIApp(App):
                 self._refresh_chrome()
                 self._worker = self._info_worker(f"model: {arg}")
             else:
-                self._worker = self._fetch_models()
+                self._worker = self._open_model_picker()
         elif name == "/new":
             self.agent.messages = self.agent.messages[:1]
             self.session = Session.new(self.cfg.model)
@@ -389,13 +672,13 @@ class CliAIApp(App):
             lines = [f"{s.created}  {s.id}  {s.model}" for s in all_s[:10]] or ["no saved sessions"]
             self._worker = self._info_worker("\n".join(lines))
         elif name == "/mcp":
-            if not self.mcp.servers:
-                self._worker = self._info_worker("no MCP servers configured — add ~/.cliai/mcp.json or ./mcp.json")
+            sub = arg.lower()
+            if sub == "add":
+                self._worker = self._open_mcp_add_worker()
+            elif sub == "list":
+                self._worker = self._mcp_info_worker()
             else:
-                lines = [f"● {s}" for s in self.mcp.connected]
-                lines += [f"✗ {s}: {e}" for s, e in self.mcp.errors.items()]
-                lines.append(f"{len(self.mcp.openai_tools())} tool(s) available")
-                self._worker = self._info_worker("\n".join(lines))
+                self._worker = self._mcp_menu_worker()
         elif name == "/tools":
             self._worker = self._info_worker("\n".join(self.agent.tool_names()))
         elif name == "/clear":
@@ -431,15 +714,65 @@ class CliAIApp(App):
         self._scroll()
 
     @work
-    async def _fetch_models(self) -> None:
+    async def _open_model_picker(self) -> None:
         client = Client(self.cfg.base_url, self.cfg.api_key)
         try:
             models = await client.list_models()
         except Exception as e:  # noqa: BLE001
             await self._info(f"✗ {e}", "error")
             return
-        lines = [f"{'→' if m == self.agent.model else ' '} {m}" for m in models]
-        await self._info("\n".join(lines) + "\n\nuse /model <name> to switch")
+        if not models:
+            await self._info("no models returned", "error")
+            return
+        chosen = await self.push_screen(ModelPicker(models, self.agent.model), wait_for_dismiss=True)
+        if chosen:
+            self.agent.model = chosen
+            self.cfg.model = chosen
+            self.cfg.save()
+            self.session.model = chosen
+            self._refresh_chrome()
+            await self._info(f"model: {chosen}")
+
+    @work
+    async def _mcp_menu_worker(self) -> None:
+        choice = await self.push_screen(MenuScreen("MCP", ["Add MCP server", "Show servers"]), wait_for_dismiss=True)
+        if choice == "Add MCP server":
+            await self._open_mcp_add()
+        elif choice == "Show servers":
+            await self._mcp_info_worker()
+
+    @work
+    async def _mcp_info_worker(self) -> None:
+        if not self.mcp.servers:
+            await self._info("no MCP servers configured — use /mcp add or edit ~/.cliai/mcp.json")
+        else:
+            lines = [f"● {s}" for s in self.mcp.connected]
+            lines += [f"✗ {s}: {e}" for s, e in self.mcp.errors.items()]
+            lines.append(f"{len(self.mcp.openai_tools())} tool(s) available")
+            await self._info("\n".join(lines))
+
+    @work
+    async def _open_mcp_add_worker(self) -> None:
+        await self._open_mcp_add()
+
+    async def _open_mcp_add(self) -> None:
+        from .config import add_mcp_server
+
+        data = await self.push_screen(McpAddScreen(), wait_for_dismiss=True)
+        if not data:
+            return
+        name, cfg = data["name"], data["config"]
+        add_mcp_server(name, cfg)
+        ok = await self.mcp.add_server(name, cfg)
+        self.agent.refresh_mcp_tools(self.mcp)
+        self._refresh_chrome()
+        if ok:
+            await self._info(f"✓ MCP server '{name}' connected — {len(self.mcp.openai_tools())} tool(s) total")
+        else:
+            await self._info(
+                f"✗ could not connect '{name}': {self.mcp.errors.get(name, 'unknown error')} (saved to ~/.cliai/mcp.json anyway)",
+                "error",
+            )
 
     @work
     async def _set_key(self, api_key: str) -> None:

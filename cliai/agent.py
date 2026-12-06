@@ -46,6 +46,10 @@ class Agent:
     def tool_names(self) -> list[str]:
         return [t["function"]["name"] for t in self._tools]
 
+    def refresh_mcp_tools(self, mcp: MCPManager) -> None:
+        """Rebuild the tool list after MCP servers change."""
+        self._tools = [tools.python_schema(), tools.bash_schema()] + mcp.openai_tools()
+
     async def run(self, user_text: str) -> AsyncIterator[AgentEvent]:
         self.messages.append({"role": "user", "content": user_text})
         for _ in range(self.max_rounds):

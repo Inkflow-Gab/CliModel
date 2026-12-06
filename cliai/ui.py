@@ -23,7 +23,7 @@ commands
   /new         start a new session
   /continue    resume the last session
   /sessions    list saved sessions
-  /mcp         show MCP servers and tools
+  /mcp         show MCP servers and tools   /mcp add  add one (URL + auth)
   /tools       list tools the model can call
   /clear       clear the screen
   /key         change the API key
@@ -237,6 +237,38 @@ def _history_path():
     return d / "history.txt"
 
 
+async def _mcp_add_plain(agent: Agent, mcp: MCPManager) -> None:
+    """Line-based MCP add wizard (plain mode)."""
+    from urllib.parse import urlparse
+
+    from .config import add_mcp_server
+
+    console.print("[bold]Add MCP server[/bold]")
+    name = input("name (blank = hostname): ").strip()
+    url = input("URL: ").strip()
+    if not url.startswith(("http://", "https://")):
+        console.print("[red]✗ URL must start with http:// or https://[/red]")
+        return
+    name = name or urlparse(url).hostname or "mcp"
+    transport = input("transport [streamable HTTP / sse]: ").strip().lower()
+    server_cfg: dict = {"url": url}
+    if transport == "sse":
+        server_cfg["transport"] = "sse"
+    if input("needs auth? [y/N]: ").strip().lower() == "y":
+        header = input("header name [Authorization]: ").strip() or "Authorization"
+        token = getpass.getpass("Bearer token: ").strip()
+        if token.lower().startswith("bearer "):
+            token = token[7:]
+        server_cfg["headers"] = {header: f"Bearer {token}"}
+    add_mcp_server(name, server_cfg)
+    ok = await mcp.add_server(name, server_cfg)
+    agent.refresh_mcp_tools(mcp)
+    if ok:
+        console.print(f"[green]✓ '{name}' connected — {len(mcp.openai_tools())} tool(s) total[/green]")
+    else:
+        console.print(f"[red]✗ could not connect '{name}': {mcp.errors.get(name)} (saved anyway)[/red]")
+
+
 async def _slash(cmd: str, cfg: Config, agent: Agent, session: Session, mcp: MCPManager) -> bool:
     """Handle a slash command. Returns True to quit."""
     parts = cmd.split(maxsplit=1)
@@ -271,8 +303,10 @@ async def _slash(cmd: str, cfg: Config, agent: Agent, session: Session, mcp: MCP
         for s in all_s[:10]:
             console.print(f"  [dim]{s.created}[/dim]  {s.id}  [dim]{s.model}[/dim]")
     elif name == "/mcp":
-        if not mcp.servers:
-            console.print("[dim]no MCP servers configured — add ~/.cliai/mcp.json or ./mcp.json[/dim]")
+        if arg.lower() == "add":
+            await _mcp_add_plain(agent, mcp)
+        elif not mcp.servers:
+            console.print("[dim]no MCP servers configured — /mcp add or edit ~/.cliai/mcp.json[/dim]")
         else:
             for s in mcp.connected:
                 console.print(f"  [green]●[/green] {s}")

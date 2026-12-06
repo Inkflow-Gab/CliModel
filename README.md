@@ -85,11 +85,12 @@ Inside the chat:
 | Command      | What it does                                  |
 | ------------ | --------------------------------------------- |
 | `/help`      | show commands                                 |
-| `/model`     | pick a different model                        |
+| `/model`     | pick a model from a menu (type to filter)     |
 | `/new`       | start a fresh session                         |
 | `/continue`  | resume the last session                       |
 | `/sessions`  | list saved sessions                           |
-| `/mcp`       | show connected MCP servers and tool count     |
+| `/mcp`       | MCP menu: add a server or show servers        |
+| `/mcp add`   | add an MCP server: URL + optional Bearer auth |
 | `/tools`     | list tools the model can call                 |
 | `/key`       | change the API key                            |
 | `/clear`     | clear the screen                              |
@@ -134,6 +135,11 @@ Format (same as Claude Code):
 
 - `command` + `args` (+ optional `env`) → stdio server
 - `url` → streamable HTTP server; add `"transport": "sse"` for SSE servers
+- `headers` → extra HTTP headers, e.g. `{"Authorization": "Bearer <token>"}` for servers that need sign-in
+
+No need to hand-edit JSON: in the TUI, `/mcp add` walks you through it —
+server name → MCP link (URL) → transport → "does it need sign-in?" → header
+name → Bearer token. It saves to `~/.cliai/mcp.json` and connects immediately.
 
 A ready-to-run example lives in [`examples/`](examples/):
 

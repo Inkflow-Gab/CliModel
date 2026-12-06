@@ -101,6 +101,19 @@ class MCPManager:
                 }
             )
 
+    async def add_server(self, name: str, cfg: dict) -> bool:
+        """Connect one more server at runtime. Returns True on success."""
+        self.servers[name] = cfg
+        if not _MCP_AVAILABLE:
+            self.errors[name] = "the 'mcp' package is not installed — run: pip install mcp"
+            return False
+        try:
+            await self._connect_one(name, cfg)
+            return True
+        except Exception as e:  # noqa: BLE001
+            self.errors[name] = str(e)
+            return False
+
     def openai_tools(self) -> list:
         return list(self._openai_tools)
 

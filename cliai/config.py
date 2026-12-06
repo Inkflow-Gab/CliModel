@@ -68,6 +68,20 @@ class Config:
         self.model = os.environ.get("CLIAI_MODEL") or self.model
 
 
+def add_mcp_server(name: str, server_cfg: dict) -> None:
+    """Save (or overwrite) one MCP server in ~/.cliai/mcp.json."""
+    path = config_dir() / "mcp.json"
+    data: dict = {"mcpServers": {}}
+    if path.exists():
+        try:
+            data = json.loads(path.read_text()) or data
+        except (json.JSONDecodeError, OSError):
+            pass
+    data.setdefault("mcpServers", {})[name] = server_cfg
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps(data, indent=2))
+
+
 def load_mcp_servers(extra_paths: list[str] | None = None) -> dict:
     """Merge MCP server definitions from every known location.
 

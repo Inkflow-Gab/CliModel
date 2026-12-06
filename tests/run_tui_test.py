@@ -36,6 +36,8 @@ async def main() -> int:
     from cliai.config import Config
     from cliai.mcp_client import MCPManager
     from cliai.session import Session
+    from textual.widgets import Input
+
     from cliai.tui import ChatInput, CliAIApp, ReasoningBlock, ToolBlock
 
     cfg = Config.load()
@@ -68,13 +70,49 @@ async def main() -> int:
         assert "print(2+2)" in tools[0]._detail, "tool code not shown"
         print("✓ TUI: tool block shows code and result")
 
-        # 2. slash command
+        # 2. model picker menu: /model -> down -> enter picks mock-2
+        ta.insert("/model")
+        await pilot.press("enter")
+        await pilot.pause(1.5)
+        await pilot.press("down", "enter")
+        await pilot.pause(0.5)
+        assert agent.model == "mock-2", f"model not switched: {agent.model}"
+        print("✓ TUI: /model picker menu switched model")
+
+        # 3. MCP add wizard: name -> url -> transport -> auth -> header -> token
+        ta.insert("/mcp add")
+        await pilot.press("enter")
+        await pilot.pause(0.5)
+        inp = app.screen.query_one("#mcp-input", Input)
+        inp.value = "testserver"
+        await pilot.press("enter")
+        await pilot.pause(0.3)
+        inp.value = f"http://127.0.0.1:{PORT}/v1"
+        await pilot.press("enter")
+        await pilot.pause(0.3)
+        await pilot.press("enter")  # transport: streamable HTTP (default)
+        await pilot.pause(0.3)
+        await pilot.press("down", "enter")  # auth: yes
+        await pilot.pause(0.3)
+        await pilot.press("enter")  # header: Authorization (default)
+        await pilot.pause(0.3)
+        inp.value = "abc123"
+        await pilot.press("enter")
+        await pilot.pause(2)  # connect attempt (fails vs mock) but saved
+        saved = json.loads((Path(home) / "mcp.json").read_text())
+        srv = saved["mcpServers"]["testserver"]
+        assert srv["url"] == f"http://127.0.0.1:{PORT}/v1", srv
+        assert srv["headers"] == {"Authorization": "Bearer abc123"}, srv
+        assert "testserver" in app.mcp.servers
+        print("✓ TUI: /mcp add wizard saved URL + Bearer header")
+
+        # 4. slash command
         ta.insert("/help")
         await pilot.press("enter")
         await pilot.pause(0.5)
         print("✓ TUI: /help handled")
 
-        # 3. session saved
+        # 5. session saved
         assert session.path().exists(), "session file not saved"
         print("✓ TUI: session saved")
 
