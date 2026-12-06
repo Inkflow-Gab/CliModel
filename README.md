@@ -37,6 +37,41 @@ SDK needs `pydantic-core` (Rust), which has no Android wheels — on Termux
 you'd need `pkg install rust` first. Without it, CliAI still runs fine
 (chat + Python execution); it just skips MCP servers.
 
+## Update
+
+You installed from a git checkout, so update = pull + reinstall:
+
+```bash
+cd ~/CliModel          # or wherever you cloned it
+git pull
+pip install --upgrade .        # pipx users: pipx install --force .
+```
+
+Or skip the manual cd and do it in one line:
+
+```bash
+pip install --upgrade "cliai @ git+https://github.com/Inkflow-Gab/CliModel.git@arena/271c0c57-climodel"
+```
+
+If you used `pipx`, the equivalent is:
+
+```bash
+pipx install --force "cliai @ git+https://github.com/Inkflow-Gab/CliModel.git@arena/271c0c57-climodel"
+```
+
+Then check the version and restart CliAI:
+
+```bash
+CliAI --version
+```
+
+Your settings (`~/.cliai/config.json`), API key, and saved sessions
+(`~/.cliai/sessions/`) are kept — reinstalling never wipes them.
+
+> On Termux, run `git pull && pip install --upgrade .` the same way. Nothing
+> extra is needed even if you installed the MCP extra; reinstall with
+> `pip install --upgrade ".[mcp]"` to keep it.
+
 ## First run
 
 CliAI asks for your **API key**, verifies it against `GET /v1/models`,
