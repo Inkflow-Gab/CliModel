@@ -47,6 +47,26 @@ git pull
 pip install --upgrade .        # pipx users: pipx install --force .
 ```
 
+### "I updated but nothing changed"
+
+Almost always a stale install, not a broken update. Check which copy is
+actually running:
+
+```bash
+CliAI --doctor
+```
+
+It prints the version, the path of the code being executed, whether the
+checkout has a newer version, and warns if an older copy is shadowed in
+`site-packages`. The TUI header shows the version too (`CliAI  v0.2.0 · …`),
+so you can see at a glance whether the new build is live.
+
+If `--doctor` shows a stale copy:
+
+```bash
+pip uninstall -y cliai && pip install --upgrade .
+```
+
 Or skip the manual cd and do it in one line:
 
 ```bash
@@ -90,14 +110,24 @@ CliAI --list-models       # verify the key and list models
 CliAI --mcp <file>        # extra MCP config file
 CliAI --no-mcp            # skip MCP servers
 CliAI --plain             # simple line-based UI instead of the TUI
+CliAI --doctor            # show which build is installed, warn if stale
 ```
 
 ## Interface
 
-`CliAI` opens a full-screen, OpenCode-style TUI: header with model + MCP
-status, scrollable message history, a bordered input box, and a status bar.
-Replies stream in live, tool calls show as dim blocks, and finished answers
-render as Markdown.
+`CliAI` opens a full-screen, OpenCode-style TUI: header with version + model +
+MCP status, a gradient rule, scrollable message history, a bordered input box,
+and a status bar. Replies stream in live, tool calls show as dim blocks, and
+finished answers render as Markdown.
+
+The palette is a **pink → violet → indigo** gradient on near-black purple. All
+accent colours are gradients rather than flat fills: the header logo shimmers,
+the rule under it flows, and the `thinking…` indicator shifts hue as it runs.
+
+On launch you get a short **startup animation**: the mark assembles out of
+blocks, `CliAI` types itself in with the gradient flowing across it, a
+"ready" check appears, then it fades out and the welcome card takes over.
+It lasts about a second and never blocks input — you can type immediately.
 
 While the model works you can watch it:
 

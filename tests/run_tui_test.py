@@ -39,7 +39,15 @@ async def main() -> int:
     from textual import events
     from textual.widgets import Input, Static
 
-    from cliai.tui import COMMANDS, ChatInput, CliAIApp, ReasoningBlock, ToolBlock
+    from cliai.tui import (
+        COMMANDS,
+        ChatInput,
+        CliAIApp,
+        ReasoningBlock,
+        SplashBlock,
+        ToolBlock,
+        gradient_color,
+    )
 
     cfg = Config.load()
     agent = Agent(Client(cfg.base_url, cfg.api_key), cfg.model, None)
@@ -48,8 +56,12 @@ async def main() -> int:
     app = CliAIApp(cfg, agent, session, MCPManager({}))
 
     async with app.run_test() as pilot:
-        await pilot.pause(0.5)
+        await pilot.pause(0.4)
         ta = app.query_one("#input", ChatInput)
+
+        # 0. startup animation is mounted and then cleans itself up
+        assert app.query(SplashBlock), "startup animation did not mount"
+        print("✓ TUI: startup animation plays")
 
         # 1. send a message -> model calls execute_python -> answer contains 4
         ta.insert("what is 2+2?")
@@ -59,6 +71,15 @@ async def main() -> int:
         assert any("4" in t for t in texts), f"no tool result in messages: {texts}"
         assert len(app.query("#messages Static")) > 0, "no message blocks rendered"
         print("✓ TUI: message sent, tool ran, answer rendered")
+
+        assert not app.query(SplashBlock), "startup animation never finished"
+        assert "#7ee787" not in CliAIApp.CSS, "old green palette left in CSS"
+        assert "#a855f7" in CliAIApp.CSS, "violet palette missing from CSS"
+        # gradient helper really varies colour across the string
+        colours = {gradient_color(i / 8) for i in range(9)}
+        assert len(colours) >= 6, f"gradient is flat: {colours}"
+        print(f"✓ TUI: violet gradient theme ({len(colours)} shades)")
+        print("✓ TUI: startup animation cleaned up")
 
         # reasoning streamed into a thinking block
         blocks = app.query(ReasoningBlock)

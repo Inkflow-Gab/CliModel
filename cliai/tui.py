@@ -11,6 +11,8 @@ from __future__ import annotations
 import asyncio
 import json
 
+from . import __version__
+
 from textual import work
 from textual.app import App, ComposeResult
 from textual.binding import Binding
@@ -165,6 +167,73 @@ class ChatInput(TextArea):
 
 SPINNER = "⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏"
 
+# ---------- violet theme ----------
+#
+# One hue family (pink → violet → indigo), used as smooth gradients instead of
+# flat colours. Anything that used to be GitHub-green is now violet.
+GRADIENT = [
+    "#ff79c6",  # pink
+    "#f472d0",
+    "#e36bf5",
+    "#c77dff",  # violet
+    "#a855f7",
+    "#8b5cf6",
+    "#7c5cff",
+    "#6366f1",  # indigo
+]
+LOGO = "CliAI"
+TAGLINE = "minimalist ai · in your terminal"
+
+
+def _hex2rgb(h: str) -> tuple[int, int, int]:
+    h = h.lstrip("#")
+    return int(h[0:2], 16), int(h[2:4], 16), int(h[4:6], 16)
+
+
+def _rgb2hex(rgb: tuple[int, int, int]) -> str:
+    return "#{:02x}{:02x}{:02x}".format(*(max(0, min(255, c)) for c in rgb))
+
+
+def mix(a: str, b: str, t: float) -> str:
+    """Blend two hex colours, t=0 → a, t=1 → b."""
+    ra, rb = _hex2rgb(a), _hex2rgb(b)
+    return _rgb2hex(tuple(round(x + (y - x) * t) for x, y in zip(ra, rb)))
+
+
+def gradient_color(t: float) -> str:
+    """Colour at position t (0..1) along the theme gradient."""
+    t = max(0.0, min(1.0, t))
+    pos = t * (len(GRADIENT) - 1)
+    i = int(pos)
+    if i >= len(GRADIENT) - 1:
+        return GRADIENT[-1]
+    return mix(GRADIENT[i], GRADIENT[i + 1], pos - i)
+
+
+def gradient_text(text: str, offset: float = 0.0, span: float = 1.0) -> str:
+    """Markup rendering `text` as a left→right gradient (offset animates it)."""
+    chars = []
+    n = max(1, len(text) - 1)
+    for i, ch in enumerate(text):
+        t = offset + (i / n) * span
+        # wrap the gradient around so it can slide forever
+        t = t % 1.0
+        chars.append(f"[{gradient_color(t)}]{ch}[/]")
+    return "".join(chars)
+
+
+def gradient_bar(width: int, offset: float = 0.0) -> str:
+    """A solid gradient rule, e.g. under the header."""
+    return "".join(
+        f"[{gradient_color((offset + i / max(1, width - 1)) % 1.0)}]━[/]"
+        for i in range(width)
+    )
+
+
+PURPLE = "#a855f7"
+PURPLE_SOFT = "#c77dff"
+PURPLE_DIM = "#6d40b8"
+
 
 def _tool_detail(name: str, arguments: str) -> str:
     """Human-readable preview of what a tool call is about to do."""
@@ -181,9 +250,31 @@ def _tool_detail(name: str, arguments: str) -> str:
     return json.dumps(args)[:100] if args else ""
 
 
+class SplashBlock(Vertical):
+    """The startup animation: a block-built logo with a flowing gradient."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self._art = Static("", classes="splash-art")
+        self._tag = Static(TAGLINE, classes="splash-tag")
+        self._stage = Static("", classes="splash-msg")
+        self.add_class("splash")
+
+    def compose(self) -> ComposeResult:
+        yield self._art
+        yield self._tag
+        yield self._stage
+
+    def set_art(self, text: str, offset: float = 0.0) -> None:
+        self._art.update(f"[bold]{gradient_text(text, offset, 0.6)}[/]")
+
+    def set_stage(self, stage: str) -> None:
+        self._stage.update(f"[{PURPLE_SOFT}]✓ {stage}[/]")
+
+
 class UserBlock(Static):
     def __init__(self, text: str):
-        super().__init__(f"› {text}")
+        super().__init__(f"[bold {PURPLE_SOFT}]›[/] {text}")
         self.add_class("user")
 
 
@@ -197,7 +288,7 @@ class ReasoningBlock(Vertical):
         self.add_class("reasoning")
 
     def compose(self) -> ComposeResult:
-        yield Static("thinking", classes="reasoning-label")
+        yield Static(f"[{PURPLE_SOFT}]thinking[/]", classes="reasoning-label")
         yield self._body
 
     def append(self, text: str) -> None:
@@ -218,9 +309,12 @@ class ToolBlock(Static):
 
     def _render_text(self) -> str:
         if self._running:
-            return f"{SPINNER[self._frame]} running {self._tool_name}…"
-        head = f"→ {self._tool_name}"
-        return head + (f"\n{self._detail}" if self._detail else "")
+            return (
+                f"[{PURPLE_SOFT}]{SPINNER[self._frame]}[/] "
+                f"[{PURPLE_SOFT}]{self._tool_name}[/][dim]…[/]"
+            )
+        head = f"[{PURPLE_SOFT}]→[/] [bold {PURPLE_SOFT}]{self._tool_name}[/]"
+        return head + (f"\n[dim]{self._detail}[/]" if self._detail else "")
 
     def tick(self) -> None:
         if self._running:
@@ -233,7 +327,7 @@ class ToolBlock(Static):
         shown = "\n".join(lines[:10])
         if len(lines) > 10:
             shown += f"\n… ({len(lines) - 10} more lines)"
-        self.update(f"{self._render_text()}\n{shown}")
+        self.update(f"{self._render_text()}\n[#b9a8d8]{shown}[/]")
 
 
 class AssistantBlock(Vertical):
@@ -266,10 +360,10 @@ class MenuScreen(ModalScreen[str | None]):
     """Simple arrow-key menu. Dismisses with the chosen option (or None)."""
 
     CSS = """
-    MenuScreen { align: center middle; background: rgba(0,0,0,0.6); }
-    #menu-box { width: 60; height: auto; border: solid #2d333b; background: #111111; padding: 1 2; }
-    #menu-title { color: #7ee787; text-style: bold; margin-bottom: 1; }
-    #menu-hint { color: #8b949e; margin-top: 1; }
+    MenuScreen { align: center middle; background: rgba(8,4,16,0.75); }
+    #menu-box { width: 60; height: auto; border: thick #a855f7; background: #130d24; padding: 1 2; }
+    #menu-title { color: #c77dff; text-style: bold; margin-bottom: 1; }
+    #menu-hint { color: #9a86c4; margin-top: 1; }
     """
 
     def __init__(self, title: str, options: list[str]):
@@ -318,10 +412,10 @@ class ModelPicker(ModalScreen[str | None]):
     """OpenCode-style model picker: type to filter, arrows to move, Enter to pick."""
 
     CSS = """
-    ModelPicker { align: center middle; background: rgba(0,0,0,0.6); }
-    #picker-box { width: 70; height: auto; border: solid #2d333b; background: #111111; padding: 1 2; }
-    #picker-title { color: #7ee787; text-style: bold; margin-bottom: 1; }
-    #picker-hint { color: #8b949e; margin-top: 1; }
+    ModelPicker { align: center middle; background: rgba(8,4,16,0.75); }
+    #picker-box { width: 70; height: auto; border: thick #a855f7; background: #130d24; padding: 1 2; }
+    #picker-title { color: #c77dff; text-style: bold; margin-bottom: 1; }
+    #picker-hint { color: #9a86c4; margin-top: 1; }
     """
 
     def __init__(self, models: list[str], current: str):
@@ -394,10 +488,10 @@ class McpAddScreen(ModalScreen[dict | None]):
     """
 
     CSS = """
-    McpAddScreen { align: center middle; background: rgba(0,0,0,0.6); }
-    #mcp-box { width: 70; height: auto; border: solid #2d333b; background: #111111; padding: 1 2; }
-    #mcp-title { color: #7ee787; text-style: bold; margin-bottom: 1; }
-    #mcp-hint { color: #8b949e; margin-top: 1; }
+    McpAddScreen { align: center middle; background: rgba(8,4,16,0.75); }
+    #mcp-box { width: 70; height: auto; border: thick #a855f7; background: #130d24; padding: 1 2; }
+    #mcp-title { color: #c77dff; text-style: bold; margin-bottom: 1; }
+    #mcp-hint { color: #9a86c4; margin-top: 1; }
     #mcp-input { margin-top: 1; }
     """
 
@@ -547,18 +641,28 @@ class McpAddScreen(ModalScreen[dict | None]):
 class CliAIApp(App):
     TITLE = "CliAI"
     CSS = """
-    Screen { layout: vertical; background: #0c0c0c; color: #e8e8e8; }
+    Screen { layout: vertical; background: #0b0714; color: #ece7fa; }
     #header { height: 1; padding: 0 2; }
-    #logo { width: auto; color: #7ee787; text-style: bold; }
-    #headinfo { width: 1fr; text-align: right; color: #8b949e; }
+    #logo { width: auto; text-style: bold; }
+    #headinfo { width: 1fr; text-align: right; color: #9a86c4; }
+    #rule { height: 1; padding: 0 2; }
+    .splash { height: auto; margin: 1 0 1 0; padding: 0 1; }
+    .splash-art { height: auto; }
+    .splash-tag { height: auto; color: #9a86c4; margin-top: 1; }
+    .splash-msg { height: auto; color: #c77dff; margin-top: 1; }
     #messages { height: 1fr; padding: 1 2; }
-    #complete { display: none; height: auto; max-height: 12; margin: 0 2; padding: 0 1; background: #161b22; border: solid #2d333b; }
-    #input { height: 5; border: solid #2d333b; margin: 0 2; padding: 0 1; background: #111111; }
-    #statusbar { height: 1; padding: 0 2; color: #8b949e; }
-    .user { color: #ffffff; text-style: bold; margin: 1 0 0 0; }
-    .tool { color: #8b949e; margin: 1 0 0 2; }
-    .info { color: #c9d1d9; margin: 1 0 0 0; }
-    .error { color: #ff7b72; margin: 1 0 0 0; }
+    #complete { display: none; height: auto; max-height: 12; margin: 0 2; padding: 0 1; background: #150e2b; border: solid #3b2a63; }
+    #input { height: 5; border: solid #3b2a63; margin: 0 2; padding: 0 1; background: #100a1e; }
+    #input:focus { border: solid #a855f7; }
+    #statusbar { height: 1; padding: 0 2; color: #9a86c4; }
+    .user { color: #f3e8ff; text-style: bold; margin: 1 0 0 0; }
+    .user-mark { color: #c77dff; text-style: bold; }
+    .tool { color: #a48bc9; margin: 1 0 0 2; }
+    .info { color: #d8cdf0; margin: 1 0 0 0; }
+    .welcome { margin: 0 0 1 0; }
+    .error { color: #ff7b9c; margin: 1 0 0 0; }
+    .reasoning { margin: 1 0 0 2; border-left: thick #3b2a63; padding: 0 0 0 1; }
+    .reasoning-label { color: #b98bff; text-style: italic; }
     """
     BINDINGS = [
         ("ctrl+q", "quit", "Quit"),
@@ -580,11 +684,14 @@ class CliAIApp(App):
         self._complete_items: list[tuple[str, str]] = []  # (completion, description)
         self._complete_index = 0
         self._complete_rendered: list[str] = []
+        self._gradient_pos = 0.0
+        self._splash_step = 0
 
     # ---------- layout ----------
 
     def compose(self) -> ComposeResult:
-        yield Horizontal(Static("CliAI", id="logo"), Static("", id="headinfo"), id="header")
+        yield Horizontal(Static(LOGO, id="logo"), Static("", id="headinfo"), id="header")
+        yield Static("", id="rule")
         yield VerticalScroll(id="messages")
         yield Static("", id="complete")
         yield ChatInput(id="input", soft_wrap=True)
@@ -592,22 +699,77 @@ class CliAIApp(App):
 
     async def on_mount(self) -> None:
         self.query_one("#input", ChatInput).focus()
-        self.set_interval(0.08, self._tick)
+        self.set_interval(0.06, self._tick)
+        self._draw_header()
         self._refresh_chrome()
+        # The intro occupies the top of the chat area first, so it has to be
+        # mounted before any history or welcome content.
+        splash = SplashBlock()
+        await self._messages().mount(splash)
         await self._render_history()
-        if not self.session.messages or len(self.session.messages) <= 1:
-            await self._welcome()
+        # The animation plays on every start and never blocks input.
+        self.run_worker(self._intro(splash), exclusive=False)
         self._scroll()
 
     def _tick(self) -> None:
-        """Advance the spinner animation (status bar + running tools)."""
+        """Advance every animation: header gradient, logo pulse, spinners."""
         self._frame = (self._frame + 1) % len(SPINNER)
+        self._gradient_pos = (self._gradient_pos + 0.012) % 1.0
         for block in self._spinners:
             block.tick()
+        self._draw_header()
+        # gentle "breathing" of the logo brightness
         if self._busy:
             self.query_one("#statusbar", Static).update(
-                f"{SPINNER[self._frame]} thinking…  ·  {self._status_text()}"
+                f"[{PURPLE_SOFT}]{SPINNER[self._frame]}[/] "
+                f"[{PURPLE}]{gradient_text('thinking…', self._gradient_pos, 0.3)}[/]"
+                f"  ·  {self._status_text()}"
             )
+
+    def _draw_header(self) -> None:
+        logo = self.query_one("#logo", Static)
+        logo.update(f"[bold]{gradient_text(LOGO, self._gradient_pos, 0.45)}[/]")
+        width = max(10, self.size.width - 4)
+        self.query_one("#rule", Static).update(gradient_bar(width, self._gradient_pos))
+
+    async def _intro(self, splash: SplashBlock) -> None:
+        """Startup animation, played inside the chat area.
+
+        The logo builds itself out of blocks while a gradient sweeps across it,
+        then it dims away and the welcome card appears. Input is live the whole
+        time — the animation never blocks chatting.
+        """
+        try:
+            # 1. the mark assembles, left to right
+            marks = ["", "▌", "▐▌", "█▌", "█▐", "██"]
+            for step in marks:
+                splash.set_art(step, self._gradient_pos)
+                await asyncio.sleep(0.045)
+            # 2. the name types itself in, gradient flowing
+            for n in range(len(LOGO) + 1):
+                splash.set_art(marks[-1] + "  " + LOGO[:n], self._gradient_pos)
+                self._gradient_pos = (self._gradient_pos + 0.06) % 1.0
+                await asyncio.sleep(0.05)
+            # 3. a shimmer sweeps across the finished logo
+            for i in range(10):
+                splash.set_art(marks[-1] + "  " + LOGO, self._gradient_pos + i * 0.04)
+                await asyncio.sleep(0.035)
+            splash.set_stage("ready")
+            await asyncio.sleep(0.18)
+            # 4. fade out, then hand the area to the welcome card
+            for opacity in (0.75, 0.5, 0.25):
+                splash.styles.opacity = opacity
+                await asyncio.sleep(0.04)
+            splash.remove()
+        except Exception:  # noqa: BLE001
+            # an interrupted animation must never break the session
+            try:
+                splash.remove()
+            except Exception:  # noqa: BLE001
+                pass
+        if not self.session.messages or len(self.session.messages) <= 1:
+            await self._welcome()
+        self._scroll()
 
     # ---------- helpers ----------
 
@@ -619,14 +781,23 @@ class CliAIApp(App):
 
     def _status_text(self) -> str:
         mcp = ", ".join(self.mcp.connected) if self.mcp.connected else "none"
-        return (
-            f"{self.agent.model} · session {self.session.id} · mcp: {mcp} · "
-            "Enter send · Tab complete · Shift+Enter newline · Ctrl+C stop · Ctrl+Q quit"
+        sep = f" [{PURPLE_DIM}]·[/] "
+        base = (
+            f"[{PURPLE_SOFT}]{self.agent.model}[/]"
+            f"{sep}[dim]session {self.session.id}[/]"
+            f"{sep}[dim]mcp: {mcp}[/]"
         )
+        if self.size.width < 60:
+            # narrow phone screen: only what fits, no clipped hints
+            return f"[{PURPLE_SOFT}]{self.agent.model}[/]{sep}[dim]mcp: {mcp}[/]"
+        return base + f"{sep}[dim]Enter send · Tab complete · Ctrl+C stop · Ctrl+Q quit[/]"
 
     def _refresh_chrome(self) -> None:
         mcp = ", ".join(self.mcp.connected) if self.mcp.connected else "no mcp"
-        self.query_one("#headinfo", Static).update(f"{self.agent.model} · {mcp}")
+        self.query_one("#headinfo", Static).update(
+            f"[dim]v{__version__}[/] [{PURPLE_DIM}]·[/] [dim]{self.agent.model}[/]"
+            f" [{PURPLE_DIM}]·[/] [{PURPLE_DIM}]{mcp}[/]"
+        )
         self.query_one("#statusbar", Static).update(self._status_text())
 
     async def _info(self, text: str, cls: str = "info") -> None:
@@ -637,13 +808,33 @@ class CliAIApp(App):
 
     async def _welcome(self) -> None:
         mcp = ", ".join(self.mcp.connected) if self.mcp.connected else "none"
-        await self._info(
-            f"CliAI — minimalist AI in your terminal\n\n"
-            f"  model    {self.agent.model}\n"
-            f"  mcp      {mcp} ({len(self.mcp.openai_tools())} tools)\n"
-            f"  session  {self.session.id}\n\n"
-            "  /help for commands · !<cmd> runs a shell command"
+        if self.size.height < 20:
+            # Short screen (typical on a phone with the keyboard up): keep it
+            # to two lines so the chat history stays visible.
+            body = (
+                f"[bold]{gradient_text(LOGO, self._gradient_pos, 0.5)}[/]"
+                f" [dim]v{__version__} · {self.agent.model} · mcp {mcp}[/]\n"
+                "  [dim]/help for commands · !<cmd> runs a shell command[/]"
+            )
+            await self._messages().mount(Static(body, classes="info welcome"))
+            self._scroll()
+            return
+        body = "\n".join(
+            [
+                f"[bold]{gradient_text(LOGO, self._gradient_pos, 0.5)}[/]"
+                f"  [dim]{TAGLINE}[/]",
+                "",
+                f"  [{PURPLE_DIM}]version[/]  {__version__}",
+                f"  [{PURPLE_DIM}]model  [/]  {self.agent.model}",
+                f"  [{PURPLE_DIM}]mcp    [/]  {mcp} ({len(self.mcp.openai_tools())} tools)",
+                f"  [{PURPLE_DIM}]session[/]  {self.session.id}",
+                "",
+                "  [dim]/help for commands · !<cmd> runs a shell command[/]",
+            ]
         )
+        w = Static(body, classes="info welcome")
+        await self._messages().mount(w)
+        self._scroll()
 
     async def _render_history(self) -> None:
         for m in self.session.messages:
@@ -712,9 +903,9 @@ class CliAIApp(App):
         for i in range(start, end):
             cmd, desc = self._complete_items[i]
             if i == self._complete_index:
-                lines.append(f"[bold #0c0c0c on #7ee787] › {cmd} [/] [#7ee787]{desc}[/]")
+                lines.append(f"[bold #0b0714 on #c77dff] › {cmd} [/] [#c77dff]{desc}[/]")
             else:
-                lines.append(f"   [bold #e8e8e8]{cmd}[/]  [#8b949e]{desc}[/]")
+                lines.append(f"   [bold #ece7fa]{cmd}[/]  [#9a86c4]{desc}[/]")
         if end < total:
             lines.append(f"   [dim]↓ {total - end} more[/]")
         lines.append(
