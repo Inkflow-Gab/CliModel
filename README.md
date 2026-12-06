@@ -64,6 +64,14 @@ status, scrollable message history, a bordered input box, and a status bar.
 Replies stream in live, tool calls show as dim blocks, and finished answers
 render as Markdown.
 
+While the model works you can watch it:
+
+- a braille spinner in the status bar (`⠋ thinking…`)
+- its **reasoning** streamed live in a dim `thinking` block (when the model
+  sends `reasoning_content`, e.g. DeepSeek-style models)
+- each **tool call** with a running spinner, the actual code/command it's
+  about to execute, and the result when done
+
 - `Enter` send · `Shift+Enter` newline · `Ctrl+C` stop · `Ctrl+Q` quit
 - All slash commands work the same as in `--plain` mode.
 

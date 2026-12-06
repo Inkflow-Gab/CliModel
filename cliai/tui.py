@@ -2,11 +2,14 @@
 
 Layout: header · scrollable messages · input box · status bar.
 Enter sends, Shift+Enter newline, Ctrl+C interrupts, Ctrl+Q quits.
+While the model works you see a spinner, its reasoning (if it sends any),
+and exactly which tool is running with what code.
 """
 
 from __future__ import annotations
 
 import asyncio
+import json
 
 from textual import work
 from textual.app import App, ComposeResult
@@ -48,25 +51,77 @@ class ChatInput(TextArea):
         self.app.submit_input()
 
 
+SPINNER = "⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏"
+
+
+def _tool_detail(name: str, arguments: str) -> str:
+    """Human-readable preview of what a tool call is about to do."""
+    try:
+        args = json.loads(arguments) if arguments else {}
+    except ValueError:
+        return (arguments or "").replace("\n", " ")[:100]
+    if name == "execute_python" and args.get("code"):
+        lines = str(args["code"]).splitlines()
+        shown = "\n".join(lines[:6])
+        return shown + (f"\n… ({len(lines) - 6} more lines)" if len(lines) > 6 else "")
+    if name == "execute_bash" and args.get("command"):
+        return str(args["command"])[:200]
+    return json.dumps(args)[:100] if args else ""
+
+
 class UserBlock(Static):
     def __init__(self, text: str):
         super().__init__(f"› {text}")
         self.add_class("user")
 
 
+class ReasoningBlock(Vertical):
+    """The model's chain of thought, streamed live in dim text."""
+
+    def __init__(self):
+        super().__init__()
+        self._text = ""
+        self._body = Static("")
+        self.add_class("reasoning")
+
+    def compose(self) -> ComposeResult:
+        yield Static("thinking", classes="reasoning-label")
+        yield self._body
+
+    def append(self, text: str) -> None:
+        self._text += text
+        self._body.update(self._text)
+
+
 class ToolBlock(Static):
+    """Shows a tool call: spinner while running, then code + result."""
+
     def __init__(self, name: str, arguments: str = ""):
-        preview = (arguments or "").replace("\n", " ")[:100]
-        self._head = f"→ {name}" + (f"  {preview}" if preview else "")
-        super().__init__(self._head)
+        self._tool_name = name
+        self._detail = _tool_detail(name, arguments)
+        self._frame = 0
+        self._running = True
+        super().__init__(self._render_text())
         self.add_class("tool")
 
+    def _render_text(self) -> str:
+        if self._running:
+            return f"{SPINNER[self._frame]} running {self._tool_name}…"
+        head = f"→ {self._tool_name}"
+        return head + (f"\n{self._detail}" if self._detail else "")
+
+    def tick(self) -> None:
+        if self._running:
+            self._frame = (self._frame + 1) % len(SPINNER)
+            self.update(self._render_text())
+
     def set_result(self, result: str) -> None:
+        self._running = False
         lines = result.splitlines()
         shown = "\n".join(lines[:10])
         if len(lines) > 10:
             shown += f"\n… ({len(lines) - 10} more lines)"
-        self.update(f"{self._head}\n{shown}")
+        self.update(f"{self._render_text()}\n{shown}")
 
 
 class AssistantBlock(Vertical):
@@ -125,6 +180,8 @@ class CliAIApp(App):
         self._worker = None
         self._awaiting_key = False
         self._tool_block: ToolBlock | None = None
+        self._spinners: list[ToolBlock] = []
+        self._frame = 0
 
     # ---------- layout ----------
 
@@ -136,11 +193,22 @@ class CliAIApp(App):
 
     async def on_mount(self) -> None:
         self.query_one("#input", ChatInput).focus()
+        self.set_interval(0.08, self._tick)
         self._refresh_chrome()
         await self._render_history()
         if not self.session.messages or len(self.session.messages) <= 1:
             await self._welcome()
         self._scroll()
+
+    def _tick(self) -> None:
+        """Advance the spinner animation (status bar + running tools)."""
+        self._frame = (self._frame + 1) % len(SPINNER)
+        for block in self._spinners:
+            block.tick()
+        if self._busy:
+            self.query_one("#statusbar", Static).update(
+                f"{SPINNER[self._frame]} thinking…  ·  {self._status_text()}"
+            )
 
     # ---------- helpers ----------
 
@@ -247,16 +315,22 @@ class CliAIApp(App):
     @work
     async def run_agent(self, text: str) -> None:
         self._busy = True
-        self.query_one("#statusbar", Static).update("thinking…")
         block = AssistantBlock()
+        reasoning_block: ReasoningBlock | None = None
         await self._messages().mount(block)
         self._scroll()
         try:
             async for ev in self.agent.run(text):
-                if ev.kind == "text":
+                if ev.kind == "reasoning":
+                    if reasoning_block is None:
+                        reasoning_block = ReasoningBlock()
+                        await self._messages().mount(reasoning_block, before=block)
+                    reasoning_block.append(ev.text)
+                elif ev.kind == "text":
                     block.append(ev.text)
                 elif ev.kind == "tool_start":
                     self._tool_block = ToolBlock(ev.name, ev.arguments)
+                    self._spinners.append(self._tool_block)
                     await self._messages().mount(self._tool_block)
                 elif ev.kind == "tool_result":
                     if self._tool_block:
@@ -269,6 +343,7 @@ class CliAIApp(App):
         finally:
             await block.finish()
             self._busy = False
+            self._spinners.clear()
             self.session.messages = self.agent.messages
             self.session.save()
             self._refresh_chrome()

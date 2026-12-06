@@ -99,6 +99,9 @@ class Client:
                         text = delta.get("content") or ""
                         if text:
                             yield StreamEvent(kind="text", text=text)
+                        reasoning = delta.get("reasoning_content") or delta.get("reasoning") or ""
+                        if reasoning:
+                            yield StreamEvent(kind="reasoning", text=reasoning)
                         for tc in delta.get("tool_calls") or []:
                             idx = tc.get("index", 0)
                             slot = tool_acc.setdefault(idx, {"id": "", "name": "", "arguments": ""})

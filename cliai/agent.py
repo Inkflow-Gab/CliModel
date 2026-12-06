@@ -26,7 +26,7 @@ Rules:
 
 @dataclass
 class AgentEvent:
-    kind: str  # "text" | "tool_start" | "tool_result" | "error"
+    kind: str  # "text" | "reasoning" | "tool_start" | "tool_result" | "error"
     text: str = ""
     name: str = ""
     arguments: str = ""
@@ -56,6 +56,8 @@ class Agent:
                     if ev.kind == "text":
                         full_text += ev.text
                         yield AgentEvent(kind="text", text=ev.text)
+                    elif ev.kind == "reasoning":
+                        yield AgentEvent(kind="reasoning", text=ev.text)
                     elif ev.kind == "tool_calls":
                         tool_calls = ev.tool_calls
             except Exception as e:  # noqa: BLE001

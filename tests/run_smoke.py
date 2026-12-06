@@ -54,11 +54,13 @@ class Handler(BaseHTTPRequestHandler):
         self.end_headers()
 
         if not has_tool_result:
-            # First turn: call a tool (prefer the MCP one if offered).
+            # First turn: stream some reasoning, then call a tool
+            # (prefer the MCP one if offered).
             if "mcp__demo__add" in tool_names:
                 name, args = "mcp__demo__add", {"a": 2, "b": 3}
             else:
                 name, args = "execute_python", {"code": "print(2+2)"}
+            sse({"choices": [{"delta": {"reasoning_content": "let me compute this step by step"}, "finish_reason": None}]})
             sse({"choices": [{"delta": {"tool_calls": [
                 {"index": 0, "id": "call_1", "function": {"name": name, "arguments": ""}}
             ]}, "finish_reason": None}]})

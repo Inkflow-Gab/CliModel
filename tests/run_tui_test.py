@@ -36,7 +36,7 @@ async def main() -> int:
     from cliai.config import Config
     from cliai.mcp_client import MCPManager
     from cliai.session import Session
-    from cliai.tui import ChatInput, CliAIApp
+    from cliai.tui import ChatInput, CliAIApp, ReasoningBlock, ToolBlock
 
     cfg = Config.load()
     agent = Agent(Client(cfg.base_url, cfg.api_key), cfg.model, None)
@@ -56,6 +56,17 @@ async def main() -> int:
         assert any("4" in t for t in texts), f"no tool result in messages: {texts}"
         assert len(app.query("#messages Static")) > 0, "no message blocks rendered"
         print("✓ TUI: message sent, tool ran, answer rendered")
+
+        # reasoning streamed into a thinking block
+        blocks = app.query(ReasoningBlock)
+        assert blocks and "let me compute" in blocks[0]._text, "reasoning not shown"
+        print("✓ TUI: reasoning shown in thinking block")
+
+        # tool block finished (not still spinning) and shows the code
+        tools = app.query(ToolBlock)
+        assert tools and not tools[0]._running, "tool block still running"
+        assert "print(2+2)" in tools[0]._detail, "tool code not shown"
+        print("✓ TUI: tool block shows code and result")
 
         # 2. slash command
         ta.insert("/help")

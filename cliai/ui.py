@@ -146,11 +146,21 @@ def _print_tool_result(result: str) -> None:
 async def run_turn(agent: Agent, text: str, quiet: bool = False) -> str:
     """Run one user turn, streaming the reply. Returns the final text."""
     final = ""
+    reasoning_started = False
     try:
         async for ev in agent.run(text):
-            if ev.kind == "text":
+            if ev.kind == "reasoning":
+                if not quiet:
+                    if not reasoning_started:
+                        console.print("\n[dim]thinking…[/dim]")
+                        reasoning_started = True
+                    console.print(ev.text, end="", style="dim", highlight=False)
+            elif ev.kind == "text":
                 final += ev.text
                 if not quiet:
+                    if reasoning_started:
+                        console.print()
+                        reasoning_started = False
                     console.print(ev.text, end="", highlight=False)
             elif ev.kind == "tool_start":
                 if not quiet:
